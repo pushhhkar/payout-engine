@@ -1,11 +1,16 @@
+# payouts/tests/test_idempotency.py
+
 from django.test import TestCase
 from rest_framework.test import APIClient
 from merchants.models import Merchant, BankAccount, LedgerEntry
 from payouts.models import PayoutRequest, IdempotencyKey
 
 class IdempotencyTest(TestCase):
+
     def setUp(self):
         self.client = APIClient()
+
+        # Create merchant 1
         self.merchant1 = Merchant.objects.create(
             name='Merchant One',
             email='merchant1@test.com'
@@ -23,6 +28,8 @@ class IdempotencyTest(TestCase):
             amount_paise=100000,
             description='Test credit merchant 1'
         )
+
+        # Create merchant 2
         self.merchant2 = Merchant.objects.create(
             name='Merchant Two',
             email='merchant2@test.com'
@@ -51,7 +58,13 @@ class IdempotencyTest(TestCase):
         )
 
     def test_same_key_returns_same_payout(self):
+        """
+        Posting with the same idempotency key twice must return
+        identical response and create only one payout.
+        """
         key = 'test-idempotency-key-001'
+
+        # First request
         response1 = self._make_payout_request(
             merchant_id=self.merchant1.id,
             bank_account_id=self.bank_account1.id,
@@ -59,6 +72,8 @@ class IdempotencyTest(TestCase):
             idempotency_key=key
         )
         self.assertEqual(response1.status_code, 201)
+
+        # Second request with same key
         response2 = self._make_payout_request(
             merchant_id=self.merchant1.id,
             bank_account_id=self.bank_account1.id,
@@ -66,17 +81,30 @@ class IdempotencyTest(TestCase):
             idempotency_key=key
         )
         self.assertEqual(response2.status_code, 201)
+
+        # Responses must be identical
         self.assertEqual(response1.data['id'], response2.data['id'])
         self.assertEqual(response1.data['amount_paise'], response2.data['amount_paise'])
+
+        # Only one payout must exist in database
         payout_count = PayoutRequest.objects.filter(merchant=self.merchant1).count()
         self.assertEqual(payout_count, 1, f"Expected 1 payout, got {payout_count}")
-        key_count = IdempotencyKey.objects.filter(key=key, merchant=self.merchant1).count()
+
+        # Only one idempotency key record must exist
+        key_count = IdempotencyKey.objects.filter(
+            key=key,
+            merchant=self.merchant1
+        ).count()
         self.assertEqual(key_count, 1, f"Expected 1 idempotency key, got {key_count}")
+
         print(f"\n✓ Idempotency test passed")
         print(f"  Both responses returned payout id: {response1.data['id']}")
         print(f"  Payouts in DB: {payout_count}")
 
     def test_different_keys_create_different_payouts(self):
+        """
+        Two different idempotency keys must create two separate payouts.
+        """
         response1 = self._make_payout_request(
             merchant_id=self.merchant1.id,
             bank_account_id=self.bank_account1.id,
@@ -89,15 +117,25 @@ class IdempotencyTest(TestCase):
             amount_paise=10000,
             idempotency_key='unique-key-002'
         )
+
         self.assertEqual(response1.status_code, 201)
         self.assertEqual(response2.status_code, 201)
         self.assertNotEqual(response1.data['id'], response2.data['id'])
+
         payout_count = PayoutRequest.objects.filter(merchant=self.merchant1).count()
         self.assertEqual(payout_count, 2)
+
         print(f"\n✓ Different keys test passed")
+        print(f"  Payout 1 id: {response1.data['id']}")
+        print(f"  Payout 2 id: {response2.data['id']}")
 
     def test_idempotency_keys_scoped_per_merchant(self):
+        """
+        Same key used by two different merchants must create two separate payouts.
+        Keys are scoped per merchant — not global.
+        """
         shared_key = 'shared-key-across-merchants'
+
         response1 = self._make_payout_request(
             merchant_id=self.merchant1.id,
             bank_account_id=self.bank_account1.id,
@@ -110,16 +148,25 @@ class IdempotencyTest(TestCase):
             amount_paise=10000,
             idempotency_key=shared_key
         )
+
         self.assertEqual(response1.status_code, 201)
         self.assertEqual(response2.status_code, 201)
         self.assertNotEqual(response1.data['id'], response2.data['id'])
+
+        # Each merchant should have their own payout
         merchant1_payouts = PayoutRequest.objects.filter(merchant=self.merchant1).count()
         merchant2_payouts = PayoutRequest.objects.filter(merchant=self.merchant2).count()
         self.assertEqual(merchant1_payouts, 1)
         self.assertEqual(merchant2_payouts, 1)
+
         print(f"\n✓ Key scoping test passed")
+        print(f"  Merchant 1 payout id: {response1.data['id']}")
+        print(f"  Merchant 2 payout id: {response2.data['id']}")
 
     def test_missing_idempotency_key_returns_400(self):
+        """
+        Request without Idempotency-Key header must be rejected with 400.
+        """
         response = self.client.post(
             '/api/v1/payouts/',
             data={'amount_paise': 10000, 'bank_account_id': self.bank_account1.id},
@@ -130,6 +177,9 @@ class IdempotencyTest(TestCase):
         print(f"\n✓ Missing key test passed — got 400 as expected")
 
     def test_insufficient_funds_returns_400(self):
+        """
+        Payout request exceeding balance must return 400.
+        """
         response = self._make_payout_request(
             merchant_id=self.merchant1.id,
             bank_account_id=self.bank_account1.id,

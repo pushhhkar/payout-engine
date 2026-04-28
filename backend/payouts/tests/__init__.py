@@ -1,1 +1,1 @@
-# Tests package for payouts app
+# Empty init file for tests module
