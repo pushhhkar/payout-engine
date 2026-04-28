@@ -1,6 +1,13 @@
 .env
-__pycache__
+__pycache__/
 *.pyc
+*.pyo
 venv/
+.venv/
 .DS_Store
 *.sqlite3
+celerybeat-schedule
+celerybeat-schedule-shm
+celerybeat-schedule-wal
+*.log
+media/
